@@ -27,7 +27,7 @@ readonly class EmailChannel extends GatewayChannel
         $client = $this->client($notifiable, $notification);
 
 
-        $message = $this->withDefaults($this->message($notifiable, $notification), $notifiable);
+        $message = $this->withDefaults($this->message($notifiable, $notification), $notifiable, $notification);
         return GatewayResponse::merge(Channel::EMAIL, array_map(
         /**
          * @throws \JsonException

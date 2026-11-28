@@ -22,7 +22,7 @@ readonly class WhatsAppChannel extends GatewayChannel
         $client = $this->client($notifiable, $notification);
 
 
-        $message = $this->withDefaults($this->build($notifiable, $notification, 'toGatewayWhatsApp'), $notifiable);
+        $message = $this->withDefaults($this->build($notifiable, $notification, 'toGatewayWhatsApp'), $notifiable, $notification);
         return GatewayResponse::merge(Channel::WHATSAPP, array_map(
         /**
          * @throws \JsonException

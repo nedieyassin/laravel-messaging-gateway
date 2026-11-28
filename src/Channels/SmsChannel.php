@@ -26,7 +26,7 @@ readonly class SmsChannel extends GatewayChannel
 
         $message = $this->build($notifiable, $notification, 'toGatewaySms');
         $message = $message instanceof SmsMessage ? $message : SmsMessage::make((string)$message);
-        $this->withDefaults($message, $notifiable);
+        $this->withDefaults($message, $notifiable, $notification);
         if (count($numbers) === 1) {
             return $client->sendSms($numbers[0], $message, $this->key($notification, $numbers[0]));
         }

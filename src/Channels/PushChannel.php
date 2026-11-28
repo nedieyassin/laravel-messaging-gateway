@@ -24,7 +24,7 @@ readonly class PushChannel extends GatewayChannel
 
         $client = $this->client($notifiable, $notification);
 
-        $message = $this->withDefaults($this->build($notifiable, $notification, 'toGatewayPush'), $notifiable);
+        $message = $this->withDefaults($this->build($notifiable, $notification, 'toGatewayPush'), $notifiable, $notification);
         $base = $this->key($notification, implode(',', $tokens));
 
         $responses = [];

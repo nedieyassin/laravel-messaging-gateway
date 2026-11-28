@@ -46,11 +46,23 @@ abstract readonly class GatewayChannel
         return $notification->{$method}($notifiable);
     }
 
-    /** The tenant tag can come from the notifiable when the message doesn't set one. */
-    protected function withDefaults(object $message, mixed $notifiable): object
+    /** Fills in the tenant tag when the message doesn't set one: notification first, then the notifiable. */
+    protected function withDefaults(object $message, mixed $notifiable, Notification $notification): object
     {
-        if ($message->tenantId === null && method_exists($notifiable, 'gatewayTenantId')) {
-            $message->tenant($notifiable->gatewayTenantId());
+        if ($message->tenantId !== null) {
+            return $message;
+        }
+
+        $tenant = method_exists($notification, 'gatewayTenantId')
+            ? $notification->gatewayTenantId($notifiable)
+            : null;
+
+        if (($tenant === null || $tenant === '') && is_object($notifiable) && method_exists($notifiable, 'gatewayTenantId')) {
+            $tenant = $notifiable->gatewayTenantId();
+        }
+
+        if ($tenant !== null && $tenant !== '') {
+            $message->tenant($tenant);
         }
 
         return $message;
