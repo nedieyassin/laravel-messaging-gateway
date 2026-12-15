@@ -4,7 +4,9 @@ namespace Nedieyassin\MessagingGateway;
 
 use Closure;
 use Illuminate\Notifications\Notification;
+use Nedieyassin\MessagingGateway\Enums\Channel;
 use Nedieyassin\MessagingGateway\Exceptions\GatewayException;
+use Nedieyassin\MessagingGateway\Support\Overrides;
 
 /**
  * Picks the credentials for each call. Behind the Gateway facade, so Gateway::sendSms() etc. use the
@@ -19,8 +21,62 @@ final class GatewayManager
     /** @var list<GatewayCredentials> */
     private array $scope = [];
 
-    public function __construct(private readonly GatewayClient $default)
+    /** @param (Closure(): GatewayAdmin)|null $admin */
+    public function __construct(private readonly GatewayClient $default, private readonly ?Closure $admin = null)
     {
+    }
+
+    /**
+     * Test mode: sends of the channel go to $address instead of the real recipients.
+     *   Gateway::override(Channel::SMS, '0999123456');
+     *   Gateway::override(['email' => 'qa@example.com', 'push' => [$myDeviceToken]]);
+     *   Gateway::override('sms', null);   // off again
+     */
+    public function override(Channel|string|array $channel, string|array|null $address = null): Overrides
+    {
+        $overrides = $this->default->overrides();
+        $overrides->set($channel, $address);
+
+        return $overrides;
+    }
+
+    /** Turns the override off for one channel, or for all. */
+    public function clearOverrides(Channel|string|null $channel = null): void
+    {
+        $this->default->overrides()->clear($channel);
+    }
+
+    /** Runs the callback with overrides in place, then restores the previous ones. */
+    public function withOverrides(array $addresses, Closure $callback): mixed
+    {
+        $overrides = $this->default->overrides();
+        $previous = $overrides->all();
+        $overrides->set($addresses);
+
+        try {
+            return $callback();
+        } finally {
+            $overrides->clear();
+            $overrides->set($previous);
+        }
+    }
+
+    /**
+     * The /admin API: clients, tokens and channel credentials. Uses gateway.admin_secret unless a secret
+     * (and optionally another gateway URL) is given.
+     */
+    public function admin(#[\SensitiveParameter] ?string $secret = null, ?string $url = null): GatewayAdmin
+    {
+        if ($secret === null && $url === null && $this->admin) {
+            return ($this->admin)();
+        }
+
+        return new GatewayAdmin(
+            url: $url ?? config('gateway.url'),
+            secret: $secret ?? config('gateway.admin_secret'),
+            timeout: (int)config('gateway.timeout', 15),
+            client: $this->default,
+        );
     }
 
     /**

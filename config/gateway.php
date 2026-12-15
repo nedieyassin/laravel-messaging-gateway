@@ -6,6 +6,22 @@ return [
     'timeout' => env('MESSAGING_GATEWAY_TIMEOUT', 15),
     'use_default_credentials' => env('MESSAGING_GATEWAY_USE_DEFAULT', true),
 
+    /*
+     * Test mode: every message of an overridden channel goes to these addresses instead of the real
+     * recipients (cc and bcc are dropped). The real address is kept in the message's "override_to" ref.
+     * Leave empty in production. Push takes several tokens, comma separated.
+     */
+    'override' => [
+        'sms' => env('MESSAGING_GATEWAY_OVERRIDE_SMS'),
+        'whatsapp' => env('MESSAGING_GATEWAY_OVERRIDE_WHATSAPP'),
+        'email' => env('MESSAGING_GATEWAY_OVERRIDE_EMAIL'),
+        'push' => env('MESSAGING_GATEWAY_OVERRIDE_PUSH'),
+    ],
+
+    // The gateway's admin secret, for Gateway::admin() (registering clients, tokens, channel credentials).
+    // Only set it in the app that manages the gateway: it can act as any client.
+    'admin_secret' => env('MESSAGING_GATEWAY_ADMIN_SECRET'),
+
     // Attempts for a request that fails to connect. Only requests carrying an idempotency key are retried.
     'retries' => 3,
 

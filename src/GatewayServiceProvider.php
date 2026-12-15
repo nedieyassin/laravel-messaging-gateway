@@ -5,6 +5,7 @@ namespace Nedieyassin\MessagingGateway;
 use Illuminate\Notifications\ChannelManager;
 use Illuminate\Support\ServiceProvider;
 use Nedieyassin\MessagingGateway\Enums\Channel;
+use Nedieyassin\MessagingGateway\Support\Overrides;
 
 class GatewayServiceProvider extends ServiceProvider
 {
@@ -12,14 +13,27 @@ class GatewayServiceProvider extends ServiceProvider
     {
         $this->mergeConfigFrom(__DIR__ . '/../config/gateway.php', 'gateway');
 
-        $this->app->singleton(GatewayClient::class, fn() => new GatewayClient(
+        $this->app->singleton(Overrides::class, fn() => new Overrides((array)config('gateway.override', [])));
+
+        $this->app->singleton(GatewayClient::class, fn($app) => new GatewayClient(
             url: config('gateway.url'),
             token: config('gateway.token'),
             timeout: (int)config('gateway.timeout'),
             retries: (int)config('gateway.retries'),
+            overrides: $app->make(Overrides::class),
         ));
 
-        $this->app->singleton(GatewayManager::class, fn($app) => new GatewayManager($app->make(GatewayClient::class)));
+        $this->app->singleton(GatewayAdmin::class, fn($app) => new GatewayAdmin(
+            url: config('gateway.url'),
+            secret: config('gateway.admin_secret'),
+            timeout: (int)config('gateway.timeout'),
+            client: $app->make(GatewayClient::class),
+        ));
+
+        $this->app->singleton(GatewayManager::class, fn($app) => new GatewayManager(
+            $app->make(GatewayClient::class),
+            fn() => $app->make(GatewayAdmin::class),
+        ));
     }
 
     public function boot(): void

@@ -15,9 +15,12 @@ A Laravel package that sends notifications through the messaging gateway: WhatsA
 5. [Message builders](#message-builders)
 6. [Using the client directly](#using-the-client-directly)
 7. [Following message status](#following-message-status)
-8. [Errors](#errors)
-9. [Testing](#testing)
-10. [Troubleshooting](#troubleshooting)
+8. [Test mode: overriding recipients](#test-mode-overriding-recipients)
+9. [WhatsApp inbox](#whatsapp-inbox)
+10. [Administering the gateway](#administering-the-gateway)
+11. [Errors](#errors)
+12. [Testing](#testing)
+13. [Troubleshooting](#troubleshooting)
 
 ---
 
@@ -335,11 +338,7 @@ The gateway creates one message per device token, so each token has its own stat
 
 ### Tenants and refs
 
-`tenant` and `refs` are stored with each message. Use them to find messages and to see usage by school, invoice or student:
-
-```php
-Gateway::messages(['tenant_id' => '12', 'ref.invoice' => 9876]);
-```
+`tenant` and `refs` are stored with each message, and come back with it in `Gateway::message($id)`, so you can trace a message to a school, invoice or student.
 
 ## Using the client directly
 
@@ -365,8 +364,9 @@ Read methods:
 | Method                        | Returns                                                                                                                               |
 |-------------------------------|---------------------------------------------------------------------------------------------------------------------------------------|
 | `Gateway::message($id)`       | One message with its status, error and timestamps                                                                                     |
-| `Gateway::messages($filters)` | A page of messages. Filters: `channel`, `status`, `number`, `tenant_id`, `since`, `until`, `limit`, `cursor`, `ref.<key>`, and so on. |
 | `Gateway::templates()`        | Synced WhatsApp templates with variables and buttons                                                                                  |
+| `Gateway::syncTemplates()`    | Pulls the templates from Meta again: `['synced' => 3]`                                                                                |
+| `Gateway::media($id)`         | The file attached to a message (a sent document, or media a contact sent) as a `Support\File` with `contents` and `name`              |
 | `Gateway::smsBalance()`       | Balance of your SMS application                                                                                                       |
 | `Gateway::usage($query)`      | Usage totals: `group_by` (`channel`, `day`, `category`), `since`, `until`                                                             |
 
@@ -399,6 +399,157 @@ Event::listen(NotificationSent::class, function (NotificationSent $event) {
         // $event->response->channel, ->ids
     }
 });
+```
+
+## Test mode: overriding recipients
+
+On staging or a developer machine you can send through the real gateway without reaching real people. Set a test address for a channel, and every message on that channel goes there instead:
+
+```
+MESSAGING_GATEWAY_OVERRIDE_SMS=0999123456
+MESSAGING_GATEWAY_OVERRIDE_WHATSAPP=0999123456
+MESSAGING_GATEWAY_OVERRIDE_EMAIL=qa@example.com
+MESSAGING_GATEWAY_OVERRIDE_PUSH=token-of-my-phone,token-of-my-tablet
+```
+
+Leave a variable empty to send that channel normally. Remove them all in production.
+
+The override applies to notifications, direct `Gateway::send...()` calls and `Gateway::admin()->forClient()`. For an overridden channel:
+
+| Channel  | What happens                                                                                       |
+|----------|----------------------------------------------------------------------------------------------------|
+| SMS      | Sent to the test number. A bulk send becomes **one** message to the test number.                   |
+| WhatsApp | Sent to the test number. Templates still need an open window or an approved template, as usual.    |
+| Email    | Sent to the test address. `cc` and `bcc` are dropped, so nobody real is copied in.                 |
+| Push     | Sent to the test tokens instead of the real ones.                                                  |
+
+The real address is kept in the message's `override_to` ref, so `Gateway::message($id)['refs']` shows who it was meant for. The ref is skipped when the message already has 10 refs or the address is longer than 128 characters (push tokens, long lists of SMS numbers).
+
+You can also change it at runtime, for example in a seeder, a test or a "send me a preview" button:
+
+```php
+use Nedieyassin\MessagingGateway\Enums\Channel;
+
+Gateway::override(Channel::SMS, '0999123456');
+Gateway::override(['email' => 'qa@example.com', 'push' => [$myToken]]);
+Gateway::clearOverrides('sms');    // one channel back to normal
+Gateway::clearOverrides();         // all of them
+
+// only inside the callback, then the previous overrides come back
+Gateway::withOverrides(['email' => $admin->email], fn () => $invoice->guardian->notify(new FeeReminder($invoice)));
+```
+
+A runtime override lasts until it is cleared or the PHP process ends. In a queue worker or Octane, one process handles many jobs or requests, so an override set by one would still apply to the next. Use `withOverrides()` there, which restores the previous overrides when the callback returns. A queued notification is sent by your worker, so it follows the worker's overrides, not ones set in the request that queued it.
+
+## WhatsApp inbox
+
+Every number that writes to you or that you write to on WhatsApp is a contact. Use these to build an inbox:
+
+```php
+$page = Gateway::contacts(['unread' => true, 'limit' => 30]);   // ['data' => [...], 'next_cursor' => ?string]
+$next = Gateway::contacts(['unread' => true, 'cursor' => $page['next_cursor']]);
+
+$contact = Gateway::contact($id);
+$contact['window_open'];        // free text allowed? If not, send a template
+$contact['unread_count'];
+$contact['last_message'];       // preview, type, status, has_media, ...
+
+Gateway::markContactRead($id);              // read up to now
+Gateway::markContactRead($id, $shownAt);    // or up to the newest message the UI has shown
+```
+
+Filters for `contacts()`: `q` (name or part of a number, in any format), `number` (exact), `tenant_id`, `unread`, `has_messages` (`false` includes contacts never messaged), `active_since` (for cheap polling), `limit` (1 to 100), `cursor`.
+
+To download a photo or document a contact sent, use `Gateway::media($messageId)`:
+
+```php
+$file = Gateway::media($messageId);
+Storage::put("inbox/{$file->name}", $file->contents);
+```
+
+## Administering the gateway
+
+`Gateway::admin()` calls the gateway's `/admin` API. Use it in the app that manages the gateway to register clients, issue their tokens and store their channel credentials. It uses the admin secret:
+
+```
+MESSAGING_GATEWAY_URL=https://gateway.example.com
+MESSAGING_GATEWAY_ADMIN_SECRET=...
+```
+
+The admin secret can act as any client. Set it only in back-office code you trust, never in a tenant's app. You can also pass it directly: `Gateway::admin($secret, $url)`.
+
+### Registering a client
+
+```php
+use Nedieyassin\MessagingGateway\Facades\Gateway;
+
+$admin = Gateway::admin();
+
+$client = $admin->createClient('Acme School', notes: 'Pays monthly');   // a duplicate name throws CLIENT_EXISTS
+$token  = $admin->createToken($client['id'], 'production');
+
+$school->update(['gateway_token' => $token['token']]);   // the raw token is returned only this once
+```
+
+| Method                                     | Does                                                                     |
+|--------------------------------------------|--------------------------------------------------------------------------|
+| `createClient($name, $notes)`              | Registers a client                                                       |
+| `clients()`, `client($id)`                 | Clients with their enabled `channels`                                    |
+| `updateClient($id, [...])`                 | Changes `name`, `notes` or `is_active`. Only the keys you give change.   |
+| `deactivateClient($id)`, `activateClient($id)` | A deactivated client's tokens stop working. Clients are never deleted. |
+| `createToken($id, $name)`                  | A new token: `['token' => 'gw_...', 'id', 'prefix', ...]`                |
+| `tokens($id)`                              | The client's tokens, without their values                                |
+| `revokeToken($id, $tokenId)`               | Revokes a token                                                          |
+
+### Channel credentials
+
+A channel works for a client only after its credentials are stored. Each call creates or replaces the whole config for that channel. The gateway validates it and stores it encrypted:
+
+```php
+$wa = $admin->putWhatsAppCredentials($clientId,
+    phoneId: '1234567890',
+    token: $metaAccessToken,
+    appSecret: $metaAppSecret,
+    verifyToken: Str::random(32),
+    wabaId: '9876543210',               // needed to sync templates
+);
+$wa['webhook_url'];                     // give this to Meta, with the verify token
+
+$admin->putSmsCredentials($clientId, apiKey: $telcoKey, senderId: 'ACME');
+
+$admin->putEmailCredentials($clientId,
+    host: 'smtp.example.com',
+    fromAddress: 'no-reply@acme.example',
+    port: 587, security: 'STARTTLS',    // or SSL, NONE
+    username: 'no-reply@acme.example', password: $smtpPassword,
+    fromName: 'Acme School',
+);
+
+$admin->putPushCredentials($clientId, storage_path('firebase/acme.json'));   // path, JSON string or array
+```
+
+Every `put...Credentials()` takes `enabled: false` to store credentials without turning the channel on. For a config the helpers don't cover, use `putCredentials($clientId, Channel::SMS, [...])`.
+
+| Method                                   | Does                                                                                         |
+|------------------------------------------|----------------------------------------------------------------------------------------------|
+| `credentials($id)`                       | Every channel's credentials. Secrets are masked.                                             |
+| `credential($id, $channel)`              | One channel's credentials                                                                    |
+| `deleteCredentials($id, $channel)`       | Removes the channel's credentials                                                            |
+| `verifyCredentials($id, $channel)`       | Tests them against the provider: `['ok' => bool, 'detail' => ...]`. Doesn't throw if they fail. |
+| `syncTemplates($id)`                     | Syncs the client's WhatsApp templates from Meta                                              |
+| `smsBalance($id)`                        | The client's SMS balance                                                                     |
+| `bots()`                                 | Bots built into the gateway, with the schema of their settings (for `bots:` on WhatsApp)     |
+| `usage($query)`                          | Usage for all clients: `client_id`, `channel`, `since`, `until`, `group_by` (`client`, `channel`, `day`, `category`) |
+
+`$channel` is a `Channel` enum or its name (`'sms'`).
+
+### Acting as a client
+
+`forClient()` returns a normal client that calls the `/v1` API for that client with the admin secret. It works even if the client is deactivated:
+
+```php
+Gateway::admin()->forClient($clientId)->templates();
+Gateway::admin()->forClient($clientId)->sendSms('0999123456', SmsMessage::make('Test from the admin'));
 ```
 
 ## Multi-tenant credentials
@@ -527,6 +678,8 @@ Common codes:
 | `INVALID_NUMBER`, `INVALID_EMAIL`                               | Bad recipient                                                                              |
 | `TEMPLATE_NOT_FOUND`, `TEMPLATE_NOT_APPROVED`, `INVALID_PARAMS` | Template problems. `INVALID_PARAMS` lists the missing or unexpected variables and buttons. |
 | `CLIENT_REQUIRED`                                               | The gateway admin secret was used as the token                                             |
+| `CLIENT_EXISTS`                                                 | `createClient()` or `updateClient()` with a name another client already has                |
+| `INVALID_CONFIG`                                                | `put...Credentials()` with a config the gateway rejects. `detail['errors']` lists why.      |
 | `VALIDATION_ERROR`                                              | A field is invalid. The message names the field.                                           |
 
 **Retries and duplicates.** The channels send one idempotency key per notification, channel and recipient. If a job is retried, or a request is repeated after a timeout, the gateway returns the original message instead of sending again. A notification that reaches several recipients and fails halfway can be retried safely too. Set `'idempotency' => false` to turn this off.

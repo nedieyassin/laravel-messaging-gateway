@@ -53,6 +53,15 @@ class GatewayException extends RuntimeException
         );
     }
 
+    public static function noAdminSecret(): self
+    {
+        return new self(
+            'No gateway admin secret. Set MESSAGING_GATEWAY_URL and MESSAGING_GATEWAY_ADMIN_SECRET, ' .
+            'or pass them to Gateway::admin($secret, $url).',
+            null, 'NO_CREDENTIALS',
+        );
+    }
+
     public function retryable(): bool
     {
         if ($this->errorCode === 'NO_CREDENTIALS') {
